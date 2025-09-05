@@ -10,6 +10,8 @@ from forecastTrainer import ForecastTrainer, plot_predictions_per_round
 from dataset._data_transform import data_transform
 from dataset.create_dataset import DatasetCreator
 
+from sklearn.metrics import mean_absolute_error, r2_score
+
 def _forecast_config(file: str) -> dict:
     try:
         curr_path = os.path.dirname(os.path.abspath(__file__))
@@ -62,6 +64,47 @@ def make_event_tables_by_bench(dataset, scenarios=None):
             out[bench][ev] = make_df_event(dataset, bench, ev, scenarios=scenarios)
     return out
 
+
+def model_testing():
+    from sklearn.ensemble import RandomForestRegressor
+    from sklearn.linear_model import LinearRegression
+    from sklearn.preprocessing import RobustScaler
+    from sklearn.pipeline import Pipeline
+    from sklearn.model_selection import GroupKFold, cross_val_score
+    from sklearn.ensemble import ExtraTreesRegressor
+    from sklearn.ensemble import GradientBoostingRegressor
+    from sklearn.ensemble import AdaBoostRegressor
+    from sklearn.tree import DecisionTreeRegressor
+    from sklearn.svm import SVR
+    from sklearn.ensemble import HistGradientBoostingRegressor
+
+    models = {
+        #"Random_Forest": RandomForestRegressor(n_estimators=800, max_depth=10),
+        # "Linear_Regression": Pipeline([
+        #     ("scaler", RobustScaler()),
+        #     ("model", LinearRegression())
+        # ]),
+        # "SVR_Improved": Pipeline([
+        #     ("scaler", RobustScaler()),
+        #     ("model", SVR(kernel='rbf', gamma='scale', C=100.0, epsilon=1))
+        # ]),
+        #"Extra_Trees": ExtraTreesRegressor(n_estimators=700, max_depth=10, min_samples_leaf=10, max_features=0.5),
+        "Gradient_Boosting": Pipeline([
+            ("scaler", RobustScaler()),
+            ("model", GradientBoostingRegressor(n_estimators=800, max_depth=5, learning_rate=0.1))
+        ]),
+        "Hist_Gradient_Boosting": Pipeline([
+            ("scaler", RobustScaler()),
+            ("model", HistGradientBoostingRegressor(max_iter=800, max_depth=5, learning_rate=0.1))
+        ]),
+        # "DT_AdaBoost": Pipeline([
+        #     ("scaler", RobustScaler()),
+        #     ("model", AdaBoostRegressor(DecisionTreeRegressor(max_depth=5), n_estimators=300, random_state=42))
+        # ])
+    }
+    return models
+
+
 class ForecastPipeline:
     def __init__(self, dataset_config, forecast_config):
         self.dataset_config = dataset_config
@@ -96,6 +139,53 @@ class ForecastPipeline:
         param_grid = self.forecast_config.get('param_grid', None)
 
         return model_type, model_base, param_grid
+
+    def validate_forecast(self, name, model, df_event_data, training_rounds=1):
+        print("Validating Training forecast model...")
+        ft = ForecastTrainer()
+
+        # split
+        scenarios_list = sorted(df_event_data['scenario'].unique()) # remove solo from scenarios_list
+        scenarios_list = [s for s in scenarios_list if 'solo' not in s] # random shuffle scenarios_list
+        np.random.seed(42)
+        np.random.shuffle(scenarios_list)
+
+        import matplotlib.pyplot as plt
+
+        # if name == "Gradient_Boosting": 
+        #     # Change number of rounds for increasingly better fit
+        #     training_rounds = 10
+
+        for round in range(training_rounds):
+            print(f" Round {round+1}/{training_rounds}")
+            np.random.shuffle(scenarios_list)
+            # split scenarios_list into train and test (80% train, 20% test)
+            split_idx = int(0.9 * len(scenarios_list))
+            train_scenarios = scenarios_list[:split_idx]
+            test_scenarios = scenarios_list[split_idx:]
+
+            print(f" Train scenarios: {train_scenarios} \n Test scenarios: {test_scenarios}")
+        
+            # Retrain on the entire cumulative dataset
+            _, X_tr, y_tr, groups_tr, (X_te, y_te, groups_te) = ft.data2train(df_event_data, set(train_scenarios), set(test_scenarios))
+
+            model.fit(X_tr, y_tr)
+            y_pred = model.predict(X_te)
+
+            mae = mean_absolute_error(y_te, y_pred)  # MAE is symmetric, so this "works"
+            r2  = r2_score(y_te, y_pred)  
+
+            print(f"-- Model: {name}, \t Train metrics: MAE={mae}, R2={r2}")
+
+            idx = np.arange(len(y_te))  # sample number 0..N-1
+            plt.figure()
+            plt.plot(idx, y_te,  label="target (test)", linewidth=1.5)
+            plt.plot(idx, y_pred, label="prediction",   linewidth=1.5, linestyle="--")
+            plt.xlabel("sample #"); plt.ylabel("target")
+            plt.title(f"{name} – test fit\nMAE={mae:.2f}  R²={r2:.3f}")
+            plt.legend(); plt.tight_layout()
+            plt.savefig(f"{name}_validation_round{round+1}-{test_scenarios}_fit.png")  # use your round var
+            plt.close()
 
 
     def train_forecast(self, model_type, model_base, param_grid, df_event_data, training_rounds=1, learning_rate=0.4):
@@ -177,9 +267,18 @@ class ForecastPipeline:
         bench = "clean_susanc_small"
         event = "dwr_pipe_stall"
         df_event = make_df_event(dataset, bench, event)
-        pred_metrics = self.train_forecast(model_type, model_base, param_grid, df_event)
+        #pred_metrics = self.train_forecast(model_type, model_base, param_grid, df_event)
 
-        print("Forecasting completed. - Metrics:", pred_metrics)
+        for name, model in model_testing().items():
+            print(f"=== MODEL: {name} ===")
+            try:
+                self.validate_forecast(name, model, df_event, training_rounds=5)
+                #self.train_forecast(model_type, model_base, param_grid, df_event, training_rounds=3)
+            except Exception as e:
+                print(f"  Error during training/validation: {e}")
+                continue
+            #! End for loop over each grouped event in the dataset [[[[[[[TEST]]]]]]
+        #print("Forecasting completed. - Metrics:", pred_metrics)
 
         #return pred_timeseries, pred_metrics
 

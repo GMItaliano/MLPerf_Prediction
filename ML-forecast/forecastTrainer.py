@@ -49,44 +49,73 @@ def _prepare_data(dataset):
     
     return X, y, groups
 
-def _engineer_features(df):
-    """Add better features for interference prediction"""
-    
-    # Create interaction features
-    df['solo_cc_interaction'] = df['solo_ev'] * df['cc_interf']
-    df['solo_ratio_interaction'] = df['solo_ev'] * df['cc_ratio']
-    df['cc_intensity'] = df['cc_interf'] * df['cc_ratio']
-    
-    # Resource competition features
-    df['cc_competition_level'] = df['cc_interf'] / (df['cc_solo'] + 1e-6)
-    
-    # Time-based features (group by scenario to avoid leakage)
-    for scenario in df['scenario'].unique():
-        mask = df['scenario'] == scenario
-        df_scenario = df[mask].copy()
-        
-        # Rolling statistics
-        df.loc[mask, 'solo_ev_ma3'] = df_scenario['solo_ev'].rolling(3, min_periods=1).mean()
-        df.loc[mask, 'solo_ev_ma7'] = df_scenario['solo_ev'].rolling(7, min_periods=1).mean()
-        df.loc[mask, 'solo_ev_std3'] = df_scenario['solo_ev'].rolling(3, min_periods=1).std().fillna(0)
-        
-        # Lag features
-        df.loc[mask, 'solo_ev_lag1'] = df_scenario['solo_ev'].shift(1).fillna(0)
-        df.loc[mask, 'solo_ev_lag2'] = df_scenario['solo_ev'].shift(2).fillna(0)
-        
-        # Change features
-        df.loc[mask, 'solo_ev_change'] = df_scenario['solo_ev'].diff().fillna(0)
-        df.loc[mask, 'cc_interf_change'] = df_scenario['cc_interf'].diff().fillna(0)
-    
-    # Ratio features (handle division by zero)
-    df['solo_to_cc_ratio'] = df['solo_ev'] / (df['cc_interf'] + 1e-6)
-    df['cc_balance'] = (df['cc_interf'] - df['cc_solo']) / (df['cc_interf'] + df['cc_solo'] + 1e-6)
-    
-    # Binned features for non-linear relationships
-    df['solo_ev_high'] = (df['solo_ev'] > df['solo_ev'].quantile(0.75)).astype(int)
-    df['cc_interf_high'] = (df['cc_interf'] > df['cc_interf'].quantile(0.75)).astype(int)
-    
+def _engineer_features(df: pd.DataFrame,
+                       train_scenarios: set | list | None = None,
+                       quiet_q=(0.10, 0.25),
+                       min_floor=1.0):
+    df = df.copy()
+
+    # --- base safe columns ---
+    for col in ("solo_ev", "cc_interf", "cc_solo"):
+        if col not in df.columns:
+            df[col] = 0.0
+    if "cc_ratio" not in df.columns:
+        df["cc_ratio"] = df["cc_interf"] / (df["cc_solo"] + 1e-6)
+
+    # --- interactions / competition ---
+    df["solo_cc_interaction"]    = df["solo_ev"] * df["cc_interf"]
+    df["solo_ratio_interaction"] = df["solo_ev"] * df["cc_ratio"]
+    df["cc_intensity"]           = df["cc_interf"] * df["cc_ratio"]
+    df["cc_competition_level"]   = df["cc_interf"] / (df["cc_solo"] + 1e-6)
+    df["cc_balance"]             = (df["cc_interf"] - df["cc_solo"]) / (df["cc_interf"] + df["cc_solo"] + 1e-6)
+    df["solo_to_cc_ratio"]       = df["solo_ev"] / (df["cc_interf"] + 1e-6)
+
+    # --- group-wise causal time features (use transform to keep alignment) ---
+    g = df.groupby("scenario", group_keys=False)
+
+    df["solo_ev_ma3"]   = g["solo_ev"].transform(lambda s: s.rolling(3,  min_periods=1).mean())
+    df["solo_ev_ma7"]   = g["solo_ev"].transform(lambda s: s.rolling(7,  min_periods=1).mean())
+    df["solo_ev_std3"]  = g["solo_ev"].transform(lambda s: s.rolling(3,  min_periods=2).std()).fillna(0.0)
+    df["solo_ev_d1"]    = g["solo_ev"].transform(lambda s: s.diff()).fillna(0.0)
+    df["solo_ev_energy5"]= g["solo_ev"].transform(lambda s: s.diff().pow(2).rolling(5, min_periods=2).sum()).fillna(0.0)
+    df["solo_slope5"]   = g["solo_ev"].transform(lambda s: (s - s.shift(5)) / 5.0).fillna(0.0)
+    df["solo_ev_pct"]   = g["solo_ev"].transform(lambda s: s.pct_change()).replace([np.inf, -np.inf], 0.0).fillna(0.0)
+    df["solo_ev_lag1"]  = g["solo_ev"].transform(lambda s: s.shift(1)).fillna(0.0)
+    df["solo_ev_lag2"]  = g["solo_ev"].transform(lambda s: s.shift(2)).fillna(0.0)
+
+    # cc_interf is often constant per scenario; keep the change only if it varies:
+    cc_change = g["cc_interf"].transform(lambda s: s.diff()).fillna(0.0)
+    if cc_change.abs().sum() > 0:
+        df["cc_interf_change"] = cc_change
+    # else: omit; it will be removed as constant
+
+    # --- quiet-regime flags computed from *training* scenarios and ignoring zeros ---
+    if train_scenarios is not None:
+        base = df.loc[df["scenario"].isin(train_scenarios), "solo_ev"]
+    else:
+        base = df["solo_ev"]
+    base_pos = base[base > 0]  # exclude zeros so τ>0
+    if len(base_pos) == 0:
+        tau10 = tau25 = float(min_floor)
+    else:
+        q10, q25 = quiet_q
+        tau10 = float(max(base_pos.quantile(q10), min_floor))
+        tau25 = float(max(base_pos.quantile(q25), min_floor))
+
+    df["low5"]  = (df["solo_ev_ma3"] < tau10).astype(int)
+    df["low25"] = (df["solo_ev_ma7"] < tau25).astype(int)
+
+    # --- optional coarse non-linearity flags (global) ---
+    q75_solo = float(df["solo_ev"].quantile(0.75))
+    q75_cc   = float(df["cc_interf"].quantile(0.75))
+    df["solo_ev_high"]   = (df["solo_ev"]   > q75_solo).astype(int)
+    df["cc_interf_high"] = (df["cc_interf"] > q75_cc).astype(int)
+
+    # --- sanitize ---
+    df.replace([np.inf, -np.inf], np.nan, inplace=True)
+    df.fillna(0.0, inplace=True)
     return df
+
 
 def _training_data(dataset, train_scenarios=None, test_scenarios=None):
     # Apply feature engineering to the full dataset first
@@ -115,8 +144,21 @@ def _training_data(dataset, train_scenarios=None, test_scenarios=None):
                 if "benchmark" in df_event_train.columns else df_event_train["scenario"].astype(str)
     
     print(f"Training with {len(feature_cols)} features after engineering")
-    
-    return df_event_test, X_tr, y_tr, groups_tr
+
+    if not df_event_test.empty:
+        missing = [c for c in feature_cols if c not in df_event_test.columns]
+        if missing:
+            # create missing columns as 0.0 to keep column order stable
+            for c in missing:
+                df_event_test[c] = 0.0
+
+        X_te_df = df_event_test[feature_cols].replace([np.inf, -np.inf], np.nan).fillna(0.0)
+        y_te = df_event_test["expected_ev_data"].replace([np.inf, -np.inf], np.nan).fillna(0.0).to_numpy()
+        X_te = X_te_df.to_numpy(dtype=float)
+        groups_te = (df_event_test["benchmark"].astype(str) + "::" + df_event_test["scenario"].astype(str)) \
+                    if "benchmark" in df_event_test.columns else df_event_test["scenario"].astype(str)
+
+    return df_event_test, X_tr, y_tr, groups_tr, (X_te, y_te, groups_te) if not df_event_test.empty else (None, None, None)
 
 def compute_sample_weights(df, q_high=0.95, min_w=0.25, max_w=3.0, lam=1.0):
     """
@@ -258,8 +300,8 @@ class ForecastTrainer:
 
     def data2train(self, dataset, train_scenarios, test_scenarios):
         x, y, g = _prepare_data(dataset)
-        df_event_test, X_tr, y_tr, groups_tr = _training_data(dataset, train_scenarios, test_scenarios)
-        return df_event_test, X_tr, y_tr, groups_tr
+        df_event_test, X_tr, y_tr, groups_tr, (X_te, y_te, groups_te) = _training_data(dataset, train_scenarios, test_scenarios)
+        return df_event_test, X_tr, y_tr, groups_tr, (X_te, y_te, groups_te)
 
     def fit_cv(self, X, y, groups, sample_weight=None):
         # Use fewer CV folds if we have limited groups
