@@ -1,0 +1,42 @@
+dataset:
+  training: true
+  window_short: 5       # Baseline small window size 
+  window_long: 25       # Baseline large window size
+  target: absolute      # 'absolute' or 'delta' (relative to solo_ev)
+  input_dirs:
+    - /home/goncalo/ML-perf/storage/diogo_values/clean_susanc_small
+    - /home/goncalo/ML-perf/storage/diogo_values/clean_qsort_small
+    - /home/goncalo/ML-perf/storage/diogo_values/clean_basicmath_small
+  expected_performance:
+    clean_susanc_small: {
+        "interf": 2.22,
+        "interf_cc_2_6": 2.55,
+        "interf_cc_3_5": 2.25,
+        "interf_cc_4_4": 1.80,
+        "interf_cc_5_3": 1.95,
+        "interf_cc_6_2": 1.97,
+        "solo": 1 # baseline
+    }
+    "clean_qsort_small": {
+        "interf": 1.7,
+        "interf_cc_2_6": 2.15,  
+        "interf_cc_3_5": 1.9,
+        "interf_cc_4_4": 1.5,
+        "interf_cc_5_3": 1.58,
+        "interf_cc_6_2": 1.61,
+        "solo": 1 # baseline
+    }
+    "clean_basicmath_small": {
+        "interf": 1.17,
+        "interf_cc_2_6": 1.19,  
+        "interf_cc_3_5": 1.14,
+        "interf_cc_4_4": 1.06,
+        "interf_cc_5_3": 1.08,
+        "interf_cc_6_2": 1.1,
+        "solo": 1 # baseline
+    }
+
+classifier:
+  models: 'all'
+  training_rounds: 5
+  randomness_repeats: 5
