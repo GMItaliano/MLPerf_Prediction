@@ -2,27 +2,15 @@ import numpy as np
 import pandas as pd
 from typing import Dict, Any, Optional, List, Tuple, Union
 
+DEFAULT_WINDOW_SHORT = 5
+DEFAULT_WINDOW_LONG = 25
+DEFAULT_EPS = 1e-9
+
 class DatasetCreator:
-    """
-    pm_data:        {bench -> {scenario -> DataFrame}} or {scenario -> DataFrame} (auto-wrapped)
-    pm_data_config: {bench -> {scenario -> cfg_dict}}   or {scenario -> cfg_dict} (auto-wrapped)
-
-    event-level target (training=True):
-        target == "delta":     y_event[t] = (scenario_ev[t] - solo_ev[t]) / (solo_ev[t] + eps)
-        target == "absolute":  y_event[t] = scenario_ev[t]
-
-    NEW: scenario-level target (degradation relative to solo):
-        y_scen = perf(bench, scenario) / perf(bench, "solo")   # solo baseline typically 1.0
-        If classification: y_class = bin_index(y_scen) by thresholds.
-
-    Notes:
-    - Keeps your per-event datasets as-is (minor bugfix in validate_event).
-    - Adds create_dataset_scenario_level(..) and overall_scenario_level_dataset(..).
-    """
 
     def __init__(self, pm_data, pm_data_config, pm_expected_performance,
-                 target: str = "delta", w_short: int = 5, w_long: int = 25,
-                 eps: float = 1e-9, training: bool = True):
+                 target: str = "delta", w_short: int = DEFAULT_WINDOW_SHORT, w_long: int = DEFAULT_WINDOW_LONG,
+                 eps: float = DEFAULT_EPS, training: bool = True):
         self.training = training
         if training:
             assert target in ("delta", "absolute")
@@ -149,21 +137,6 @@ class DatasetCreator:
                                      ) -> Optional[pd.DataFrame]:
         """
         Returns a single-row DataFrame with features aggregated across all events/time for (bench, scenario).
-
-        Features (per event 'ev'):
-          - sum_ratio_ev, mean_ratio_ev, std_ratio_ev, p95_ratio_ev, max_ratio_ev
-          - sum_delta_ev, mean_delta_ev, std_delta_ev
-          - sum_solo_ev, sum_scen_ev
-        Plus cross-event aggregates:
-          - l1_sum_delta = sum_e |sum_delta_ev|
-          - l2_sum_delta = sqrt(sum_e (sum_delta_ev^2))
-        Plus config features as before.
-
-        Targets:
-          - label_type == "regression": y = perf(bench, scenario) / perf(bench, "solo")
-          - label_type == "classification": bins by 'class_thresholds' (ascending). Example:
-                thresholds = [1.00, 1.10, 1.25, 1.50, np.inf]
-                classes: 0:[1.00,1.10), 1:[1.10,1.25), 2:[1.25,1.50), 3:[1.50, inf)
         """
         scen_df = self._num_df(self.pm_data.get(bench, {}).get(scenario))
         solo_df = self._num_df(self.pm_data.get(bench, {}).get("solo"))
@@ -266,9 +239,9 @@ class DatasetCreator:
         rows = []
         for bench in self.pm_data.keys():
             for scenario in self.pm_data[bench].keys():
-                if "solo" == scenario:
-                    # Usually exclude solo from supervised training; keep if desired.
-                    continue
+                # if "solo" == scenario:
+                #     # Usually exclude solo from supervised training; keep if desired.
+                #     continue
                 df_row = self.create_dataset_scenario_level(
                     bench, scenario,
                     label_type=label_type,
@@ -435,7 +408,12 @@ def dataset_inp2out(
     yte = df.loc[te_mask, target_col].to_numpy()
 
     if np.isnan(ytr).any() or np.isnan(yte).any():
-        raise ValueError("NaNs found in target values. Check dataset/target_col.")
+        bad_tr = df.loc[tr_mask & df[target_col].isna(), ["bench","scenario"]]
+        bad_te = df.loc[te_mask & df[target_col].isna(), ["bench","scenario"]]
+        msg = "NaNs remain in target values."
+        if len(bad_tr): msg += f"\nTrain NaNs:\n{bad_tr.drop_duplicates().to_string(index=False)}"
+        if len(bad_te): msg += f"\nTest NaNs:\n{bad_te.drop_duplicates().to_string(index=False)}"
+        raise ValueError(msg)
 
     if not return_meta:
         return Xtr, ytr, Xte, yte
