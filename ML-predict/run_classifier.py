@@ -40,7 +40,9 @@ class Run_Classifier:
         tmp_data, tmp_cfg = {}, {}
         for path in self.dataset_config.get('input_dirs', []):
             fname = os.path.basename(path)
-            data, data_cfg = data_transform(path)  # your function
+            if self.dataset_config.get("use_ExtractAI_events", False):
+                spec_evs = self.dataset_config.get("use_ExtractAI_events", {}).get(fname, {})
+            data, data_cfg = data_transform(path, specific_events=spec_evs)
             tmp_data[fname] = data
             tmp_cfg[fname]  = data_cfg
         return tmp_data, tmp_cfg
