@@ -10,6 +10,12 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
+from logger_setup import setup_logger
+logger = setup_logger("run_classifier", log_file="run_classifier.log")
+
+RATIO_TRAIN_TEST = 0.9
+TRAIN_SEED = 7
+
 def _classifier_config(file: str) -> dict:
     try:
         import yaml
@@ -19,20 +25,27 @@ def _classifier_config(file: str) -> dict:
             config = yaml.safe_load(f)
         return config
     except Exception as e:
-        print(f"Error loading configuration file: {e}")
+        logger.info(f"Error loading configuration file: {e}")
         raise
 
 
-def _random_split(scenarios, ratio=0.7, seed=7):
+def _random_split(scenarios, ratio=RATIO_TRAIN_TEST, seed=TRAIN_SEED):
     rng = np.random.default_rng(seed)
     arr = np.array(scenarios)
     rng.shuffle(arr)
     k = int(len(arr) * ratio)
+
+    # mantain solo in the test set if present
+    if "solo" in arr[k:]:
+        arr = np.array([s for s in arr if s != "solo"])
+        rng.shuffle(arr)
+        k = int(len(arr) * ratio)
+        arr = np.append(arr, "solo")
     return arr[:k].tolist(), arr[k:].tolist()
 
 class Run_Classifier:
     def __init__(self, models='all', dataset_config=None, classifier_config=None):
-        self.models = Classifier(models)
+        self.models = Classifier(models, classifier_config)
         self.dataset_config = dataset_config or {}
         self.classifier_config = classifier_config or {}
 
@@ -40,8 +53,11 @@ class Run_Classifier:
         tmp_data, tmp_cfg = {}, {}
         for path in self.dataset_config.get('input_dirs', []):
             fname = os.path.basename(path)
-            if self.dataset_config.get("use_ExtractAI_events", False):
-                spec_evs = self.dataset_config.get("use_ExtractAI_events", {}).get(fname, {})
+            evs_cfg = self.dataset_config.get("use_ExtractAI_events", None)
+            if isinstance(evs_cfg, dict):
+                spec_evs = evs_cfg.get(fname, {})
+            else:
+                spec_evs = None
             data, data_cfg = data_transform(path, specific_events=spec_evs)
             tmp_data[fname] = data
             tmp_cfg[fname]  = data_cfg
@@ -64,35 +80,45 @@ class Run_Classifier:
         scen_df = self._prepare_datasets(tmp_data, tmp_cfg)
 
         scenarios = scen_df['scenario'].unique().tolist()
-        print("Available scenarios:", scenarios)
-        tr_scen, te_scen = _random_split(scenarios, ratio=0.7, seed=7)
+        logger.info("Available scenarios:", scenarios)
+        tr_scen, te_scen = _random_split(scenarios, ratio=RATIO_TRAIN_TEST, seed=TRAIN_SEED)
 
-        Xtr, ytr, Xte, yte, meta = dataset_inp2out(
-            scen_df, target_col="y_target",
-            train_scenarios=tr_scen, test_scenarios=te_scen
-        )
-        groups_tr = meta["train_groups"]["scenario"]
-        groups_te = meta["test_groups"]["scenario"]
+        if self.classifier_config.get('dataset_type', 'bench') == 'bench':
+            bench_groups = scen_df.groupby("bench")
+        else:
+            bench_groups = [("all_data", scen_df)]
 
-        results_df, overall = self.models.training_evaluation(
-            Xtr, ytr, Xte, yte, groups=(groups_tr, groups_te),
-            #save_dir=self.classifier_config.get('plot_dir', 'plots'),
-            group_name="scenario"
-        )
-        print("\n=== Overall (held-out) ===")
-        print(pd.DataFrame(overall).T)
+        for name, data in bench_groups:
 
-        if self.classifier_config.get('randomness_repeats', 0) > 0:
-            rnd = self.models.evaluate_scenario_randomness(
-                scen_df,
-                n_repeats=int(self.classifier_config['randomness_repeats']),
-                group_name="scenario",
-                #save_dir=self.classifier_config.get('plot_dir', 'plots')
+            logger.info(f"\n=== Benchmark: {name} ===")
+
+            Xtr, ytr, Xte, yte, meta = dataset_inp2out(
+                data, target_col="y_target",
+                train_scenarios=tr_scen, test_scenarios=te_scen
             )
-            print("\nRandomness summary:\n", rnd.groupby('model')[['MAE_overall','R2_overall']].mean())
+            groups_tr = meta["train_groups"]["scenario"]
+            groups_te = meta["test_groups"]["scenario"]
+
+            results_df, overall = self.models.training_evaluation(
+                Xtr, ytr, Xte, yte, groups=(groups_tr, groups_te),
+                #save_dir=self.classifier_config.get('plot_dir', 'plots'),
+                group_name="scenario"
+            )
+            logger.info("\n=== Overall (held-out) ===")
+            logger.info(pd.DataFrame(overall).T)
+
+            if self.classifier_config.get('randomness_repeats', 0) > 0:
+                rnd = self.models.evaluate_scenario_randomness(
+                    data,
+                    n_repeats=int(self.classifier_config['randomness_repeats']),
+                    group_name="scenario",
+                    #save_dir=self.classifier_config.get('plot_dir', 'plots')
+                )
+                logger.info("\nRandomness summary:\n", rnd.groupby('model')[['MAE_overall','R2_overall']].mean())
 
     def train(self, X_train, y_train, train_rounds=5):
-        for _ in range(train_rounds if self.classifier_config.get('training_rounds') is None else self.classifier_config.get('training_rounds')):
+        rounds = self.classifier_config.get('training_rounds', train_rounds)
+        for _ in range(rounds):
             self.models.fit(X_train, y_train)
 
     def predict(self, X_test):
