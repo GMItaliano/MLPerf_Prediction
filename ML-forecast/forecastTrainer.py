@@ -15,6 +15,11 @@ from sklearn.kernel_ridge import KernelRidge
 from sklearn.model_selection import LearningCurveDisplay
 from sklearn.metrics import mean_absolute_error, r2_score, mean_squared_error
 
+
+## LOGGING SETUP
+from logger_setup import setup_logger
+logger = setup_logger("forecast_trainer", log_file="forecast_trainer.log")
+
 def _prepare_data(dataset):
     # df_event = tidy per-event DataFrame (across selected training scenarios)
     meta_cols = {"bench","benchmark","scenario","event","t","cfg_other_vm"} & set(dataset.columns)
@@ -35,7 +40,7 @@ def _prepare_data(dataset):
             constant_cols.append(col)
     
     if constant_cols:
-        print(f"Removing constant features: {constant_cols}")
+        logger.info(f"Removing constant features: {constant_cols}")
         X_df = X_df.drop(columns=constant_cols)
     
     X = X_df.to_numpy()
@@ -44,8 +49,8 @@ def _prepare_data(dataset):
     groups = (dataset["benchmark"].astype(str) + "::" + dataset["scenario"].astype(str)) \
             if "benchmark" in dataset.columns else dataset["scenario"].astype(str)
     
-    print(f"Feature matrix shape: {X.shape}")
-    print(f"Target range: [{y.min():.2f}, {y.max():.2f}], mean: {y.mean():.2f}")
+    logger.info(f"Feature matrix shape: {X.shape}")
+    logger.info(f"Target range: [{y.min():.2f}, {y.max():.2f}], mean: {y.mean():.2f}")
     
     return X, y, groups
 
@@ -143,7 +148,7 @@ def _training_data(dataset, train_scenarios=None, test_scenarios=None):
     groups_tr = (df_event_train["benchmark"].astype(str) + "::" + df_event_train["scenario"].astype(str)) \
                 if "benchmark" in df_event_train.columns else df_event_train["scenario"].astype(str)
     
-    print(f"Training with {len(feature_cols)} features after engineering")
+    logger.info(f"Training with {len(feature_cols)} features after engineering")
 
     if not df_event_test.empty:
         missing = [c for c in feature_cols if c not in df_event_test.columns]
@@ -307,7 +312,7 @@ class ForecastTrainer:
         # Use fewer CV folds if we have limited groups
         n_groups = len(set(groups))
         cv_folds = min(3, n_groups)  # Use 3-fold CV or fewer if we have few groups
-        print(f"Using {cv_folds}-fold CV with {n_groups} groups")
+        logger.info(f"Using {cv_folds}-fold CV with {n_groups} groups")
         
         cv = GroupKFold(n_splits=cv_folds)
         self.search = GridSearchCV(
@@ -325,11 +330,11 @@ class ForecastTrainer:
             # pass weights to the final step inside the pipeline
             fit_kwargs["model__sample_weight"] = sample_weight
         
-        print(f"Fitting model with X shape: {X.shape}, y range: [{y.min():.2f}, {y.max():.2f}]")
+        logger.info(f"Fitting model with X shape: {X.shape}, y range: [{y.min():.2f}, {y.max():.2f}]")
         self.search.fit(X, y, groups=groups, **fit_kwargs)
         
-        print(f"Best parameters: {self.search.best_params_}")
-        print(f"Best CV score (neg MAE): {self.search.best_score_:.2f}")
+        logger.info(f"Best parameters: {self.search.best_params_}")
+        logger.info(f"Best CV score (neg MAE): {self.search.best_score_:.2f}")
         
         return self.search
 
@@ -348,12 +353,12 @@ class ForecastTrainer:
             "y_pred": y_hat
         })
         plot_df.plot(kind='line', title='True vs Predicted Values', xlabel='Sample Index', ylabel='Value')
-  
-        print(f"Evaluation details:")
-        print(f"  MAE: {mae:.2f}, R2: {r2:.4f}, MSE: {mse:.2f}, oob_score: {getattr(self.search.best_estimator_.named_steps['model'], 'oob_score_', 'N/A')}")
-        print(f"  Predictions range: [{y_hat.min():.2f}, {y_hat.max():.2f}]")
-        print(f"  Targets range: [{y.min():.2f}, {y.max():.2f}]")
-        print(f"  Prediction mean: {y_hat.mean():.2f}, Target mean: {y.mean():.2f}")
+
+        logger.info(f"Evaluation details:")
+        logger.info(f"  MAE: {mae:.2f}, R2: {r2:.4f}, MSE: {mse:.2f}, oob_score: {getattr(self.search.best_estimator_.named_steps['model'], 'oob_score_', 'N/A')}")
+        logger.info(f"  Predictions range: [{y_hat.min():.2f}, {y_hat.max():.2f}]")
+        logger.info(f"  Targets range: [{y.min():.2f}, {y.max():.2f}]")
+        logger.info(f"  Prediction mean: {y_hat.mean():.2f}, Target mean: {y.mean():.2f}")
         
         return {"MAE": mae, "R2": r2, "MSE": mse}
 

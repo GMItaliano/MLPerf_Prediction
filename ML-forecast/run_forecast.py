@@ -12,6 +12,9 @@ from dataset.create_dataset import DatasetCreator
 
 from sklearn.metrics import mean_absolute_error, r2_score
 
+from logger_setup import setup_logger
+logger = setup_logger("run_forecast", log_file="run_forecast.log")
+
 def _forecast_config(file: str) -> dict:
     try:
         curr_path = os.path.dirname(os.path.abspath(__file__))
@@ -20,7 +23,7 @@ def _forecast_config(file: str) -> dict:
             config = yaml.safe_load(f)
         return config
     except Exception as e:
-        print(f"Error loading configuration file: {e}")
+        logger.info(f"Error loading configuration file: {e}")
         raise
 
 def list_events_for_bench(dataset, bench):
@@ -33,8 +36,8 @@ def make_df_event(dataset, bench, event, scenarios=None, dropna_target=True):
     """
     Stack all scenarios of `bench` for one `event` into a tidy DataFrame.
     Assumes each leaf DF already has columns like:
-      t, ev_data, solo_ev, solo_ev_d1, solo_ev_r5, solo_ev_r25,
-      expected_ev_data, cpu_count, cc_interf, cc_solo, sample_period, cc_ratio, cc_diff, cc_sum, (cfg_other_vm)
+        t, ev_data, solo_ev, solo_ev_d1, solo_ev_r5, solo_ev_r25,
+        expected_ev_data, cpu_count, cc_interf, cc_solo, sample_period, cc_ratio, cc_diff, cc_sum, (cfg_other_vm)
     """
     rows = []
     scen_iter = dataset[bench].items()
@@ -141,7 +144,7 @@ class ForecastPipeline:
         return model_type, model_base, param_grid
 
     def validate_forecast(self, name, model, df_event_data, training_rounds=1):
-        print("Validating Training forecast model...")
+        logger.info("Validating Training forecast model...")
         ft = ForecastTrainer()
 
         # split
@@ -157,14 +160,14 @@ class ForecastPipeline:
         #     training_rounds = 10
 
         for round in range(training_rounds):
-            print(f" Round {round+1}/{training_rounds}")
+            logger.info(f" Round {round+1}/{training_rounds}")
             np.random.shuffle(scenarios_list)
             # split scenarios_list into train and test (80% train, 20% test)
             split_idx = int(0.9 * len(scenarios_list))
             train_scenarios = scenarios_list[:split_idx]
             test_scenarios = scenarios_list[split_idx:]
 
-            print(f" Train scenarios: {train_scenarios} \n Test scenarios: {test_scenarios}")
+            logger.info(f" Train scenarios: {train_scenarios} \n Test scenarios: {test_scenarios}")
         
             # Retrain on the entire cumulative dataset
             _, X_tr, y_tr, groups_tr, (X_te, y_te, groups_te) = ft.data2train(df_event_data, set(train_scenarios), set(test_scenarios))
@@ -175,7 +178,7 @@ class ForecastPipeline:
             mae = mean_absolute_error(y_te, y_pred)  # MAE is symmetric, so this "works"
             r2  = r2_score(y_te, y_pred)  
 
-            print(f"-- Model: {name}, \t Train metrics: MAE={mae}, R2={r2}")
+            logger.info(f"-- Model: {name}, \t Train metrics: MAE={mae}, R2={r2}")
 
             idx = np.arange(len(y_te))  # sample number 0..N-1
             plt.figure()
@@ -189,7 +192,7 @@ class ForecastPipeline:
 
 
     def train_forecast(self, model_type, model_base, param_grid, df_event_data, training_rounds=1, learning_rate=0.4):
-        print("Training forecast model...")
+        logger.info("Training forecast model...")
         ft = ForecastTrainer(model_type, model_base=model_base, param_grid=param_grid)
 
         # split
@@ -202,12 +205,12 @@ class ForecastPipeline:
         #     val_scenario = scenarios_list.pop(3)
         # else:
         #     val_scenario = scenarios_list.pop() if scenarios_list else "none"
-        #print(f" Validation scenario held out: {val_scenario}")
+        #logger.info(f" Validation scenario held out: {val_scenario}")
 
         import matplotlib.pyplot as plt
 
         for round in range(training_rounds):
-            print(f" Round {round+1}/{training_rounds}")
+            logger.info(f" Round {round+1}/{training_rounds}")
             np.random.shuffle(scenarios_list)
             # split scenarios_list into train and test (80% train, 20% test)
             split_idx = int(0.8 * len(scenarios_list))
@@ -223,15 +226,15 @@ class ForecastPipeline:
             _, X_tr, y_tr, groups_tr = ft.data2train(df_event_data, cumulative_train_scenarios, test_scenarios)
 
             #df_event_test, X_tr, y_tr, groups_tr = ft.data2train(df_event_data, set(train_scenarios), set(test_scenarios))
-            # print("  Training samples:", X_tr.shape, "Groups:", len(set(groups_tr)))
+            # logger.info("  Training samples:", X_tr.shape, "Groups:", len(set(groups_tr)))
 
             search = ft.fit_cv(X_tr, y_tr, groups_tr)
             eval = ft.evaluate(X_tr, y_tr)
-            print(f"  Train metrics: MAE={eval['MAE']}, R2={eval['R2']}, MSE={eval['MSE']}")
+            logger.info(f"  Train metrics: MAE={eval['MAE']}, R2={eval['R2']}, MSE={eval['MSE']}")
 
             if eval['R2'] < 0.99:
                 new_grid = ft._change_param_grid()
-                print("  Adjusted param grid for next round:", new_grid)
+                logger.info("  Adjusted param grid for next round:", new_grid)
 
             # adjust param grid based on best params            
             
@@ -241,10 +244,10 @@ class ForecastPipeline:
         # y_te = df_event_test["expected_ev_data"].to_numpy()
 
         # metrics = ft.evaluate(X_te, y_te)
-        # print("  Evaluation completed.")
+        # logger.info("  Evaluation completed.")
         # ft.plot_test_timeseries(df_event_test, target_mode="absolute", save_dir='plots', show=False)
 
-        print("Held-out:", search)
+        logger.info("Held-out:", search)
         return search
 
     def run_pipeline(self):
@@ -270,15 +273,15 @@ class ForecastPipeline:
         #pred_metrics = self.train_forecast(model_type, model_base, param_grid, df_event)
 
         for name, model in model_testing().items():
-            print(f"=== MODEL: {name} ===")
+            logger.info(f"=== MODEL: {name} ===")
             try:
                 self.validate_forecast(name, model, df_event, training_rounds=5)
                 #self.train_forecast(model_type, model_base, param_grid, df_event, training_rounds=3)
             except Exception as e:
-                print(f"  Error during training/validation: {e}")
+                logger.info(f"  Error during training/validation: {e}")
                 continue
             #! End for loop over each grouped event in the dataset [[[[[[[TEST]]]]]]
-        #print("Forecasting completed. - Metrics:", pred_metrics)
+        #logger.info("Forecasting completed. - Metrics:", pred_metrics)
 
         #return pred_timeseries, pred_metrics
 
@@ -292,4 +295,4 @@ if __name__ == "__main__":
     )
     fp.run_pipeline()
 
-    print("tested")
+    logger.info("tested")
