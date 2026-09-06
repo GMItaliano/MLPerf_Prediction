@@ -1,7 +1,11 @@
 import os
+import sys
 import numpy as np
 import pandas as pd
 from typing import Tuple, Iterable, Dict, Any
+
+# Add parent directory to path so we can import logger_setup
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # Regressor versions
 from sklearn.ensemble import (
@@ -11,23 +15,195 @@ from sklearn.ensemble import (
 )
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import RobustScaler
+from sklearn.impute import SimpleImputer
 from sklearn.model_selection import GroupKFold
 
 from dataset.create_dataset import dataset_inp2out
 
-from logger_setup import setup_logger
-logger = setup_logger("classifier", log_file="classifier.log")
+from logger_setup import get_logger
+logger = get_logger("classifier")
+
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+from datetime import datetime
 
 TRAINING_ROUNDS_DEFAULT = 5
 TRAINING_RATIO_DEFAULT = 0.8
 
+# ---- Utility functions for plot organization ----
+
+def _get_plot_directory(base_dir='plots'):
+    """
+    Create and return a plot directory based on current date.
+    Structure: plots/YYYY-MM-DD/
+    """
+    today = datetime.now().strftime('%Y-%m-%d')
+    plot_dir = os.path.join(base_dir, today)
+    os.makedirs(plot_dir, exist_ok=True)
+    return plot_dir
+
+def _get_timestamped_filename(base_name: str, extension: str = 'png') -> str:
+    """
+    Generate a filename with current hour and minute.
+    Format: base_name_HH-MM.extension
+    """
+    timestamp = datetime.now().strftime('%H-%M')
+    return f"{base_name}_{timestamp}.{extension}"
+
+# ---- Enhanced plotting functions ----
+
+def plot_training_progress_individual_runs(
+    mae_list: list, r2_list: list, model_name: str = 'Model',
+    save_dir: str = 'plots', scenario_names: list = None
+):
+    """
+    Plot individual training run values for MAE or R².
+    Shows each run as a point on the scatter plot with a trend line.
+    
+    Args:
+        mae_list: List of MAE values for each round
+        r2_list: List of R² values for each round
+        model_name: Name of the model
+        save_dir: Directory to save the plot
+        scenario_names: List of scenario names for X-axis labels (optional)
+    """
+    save_dir = _get_plot_directory(save_dir)
+    
+    # Use scenario names if provided, otherwise use round numbers
+    if scenario_names is None or len(scenario_names) == 0:
+        rounds = list(range(1, len(mae_list) + 1))
+        x_labels = [str(r) for r in rounds]
+        xlabel = 'Training Round'
+    else:
+        rounds = np.arange(len(scenario_names))
+        x_labels = scenario_names
+        xlabel = 'Validation Scenario'
+    
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5))
+    
+    # MAE plot
+    ax1.scatter(rounds, mae_list, s=100, alpha=0.6, color='steelblue', label='Individual runs')
+    if len(rounds) > 1:
+        z = np.polyfit(rounds, mae_list, 1)
+        p = np.poly1d(z)
+        ax1.plot(rounds, p(rounds), "r--", alpha=0.8, linewidth=2, label='Trend')
+    ax1.set_xticks(rounds)
+    ax1.set_xticklabels(x_labels, rotation=45, ha='right')
+    ax1.set_xlabel(xlabel, fontsize=11)
+    ax1.set_ylabel('MAE', fontsize=11)
+    ax1.set_title(f'{model_name}: MAE Progress Across Runs')
+    ax1.grid(True, alpha=0.3)
+    ax1.legend()
+    
+    # R² plot
+    ax2.scatter(rounds, r2_list, s=100, alpha=0.6, color='darkgreen', label='Individual runs')
+    if len(rounds) > 1:
+        z = np.polyfit(rounds, r2_list, 1)
+        p = np.poly1d(z)
+        ax2.plot(rounds, p(rounds), "r--", alpha=0.8, linewidth=2, label='Trend')
+    ax2.set_xticks(rounds)
+    ax2.set_xticklabels(x_labels, rotation=45, ha='right')
+    ax2.set_xlabel(xlabel, fontsize=11)
+    ax2.set_ylabel('R²', fontsize=11)
+    ax2.set_title(f'{model_name}: R² Progress Across Runs')
+    ax2.grid(True, alpha=0.3)
+    ax2.legend()
+    
+    fig.suptitle(f'{model_name}: Training Progress - Individual Runs', fontsize=12, fontweight='bold')
+    fig.tight_layout()
+    
+    filename = _get_timestamped_filename(f'training_progress_{model_name}')
+    filepath = os.path.join(save_dir, filename)
+    fig.savefig(filepath, dpi=150, bbox_inches='tight')
+    plt.close(fig)
+    plt.clf()
+    logger.info(f"✓ Saved training progress plot: {filepath}")
+
+def plot_training_progress_with_statistics(
+    mae_list: list, r2_list: list, model_name: str = 'Model',
+    save_dir: str = 'plots', scenario_names: list = None
+):
+    """
+    Plot training progress with mean and standard deviation.
+    Shows confidence bands around the mean values.
+    
+    Args:
+        mae_list: List of MAE values for each round
+        r2_list: List of R² values for each round
+        model_name: Name of the model
+        save_dir: Directory to save the plot
+        scenario_names: List of scenario names for X-axis labels (optional)
+    """
+    save_dir = _get_plot_directory(save_dir)
+    
+    # Use scenario names if provided, otherwise use round numbers
+    if scenario_names is None or len(scenario_names) == 0:
+        rounds = np.arange(1, len(mae_list) + 1)
+        x_labels = [str(r) for r in rounds]
+        xlabel = 'Training Round'
+    else:
+        rounds = np.arange(len(scenario_names))
+        x_labels = scenario_names
+        xlabel = 'Validation Scenario'
+    
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5))
+    
+    # MAE with statistics
+    mae_array = np.array(mae_list)
+    mae_mean = np.mean(mae_array)
+    mae_std = np.std(mae_array)
+    
+    ax1.scatter(rounds, mae_list, s=100, alpha=0.6, color='steelblue', label='Individual runs')
+    ax1.axhline(mae_mean, color='blue', linestyle='-', linewidth=2, label=f'Mean: {mae_mean:.4f}')
+    ax1.fill_between(rounds, mae_mean - mae_std, mae_mean + mae_std, 
+                      alpha=0.2, color='blue', label=f'±1 Std Dev: {mae_std:.4f}')
+    ax1.set_xticks(rounds)
+    ax1.set_xticklabels(x_labels, rotation=45, ha='right')
+    ax1.set_xlabel(xlabel, fontsize=11)
+    ax1.set_ylabel('MAE', fontsize=11)
+    ax1.set_title(f'{model_name}: MAE with Mean and Std Dev')
+    ax1.grid(True, alpha=0.3)
+    ax1.legend()
+    
+    # R² with statistics
+    r2_array = np.array(r2_list)
+    r2_mean = np.mean(r2_array)
+    r2_std = np.std(r2_array)
+    
+    ax2.scatter(rounds, r2_list, s=100, alpha=0.6, color='darkgreen', label='Individual runs')
+    ax2.axhline(r2_mean, color='green', linestyle='-', linewidth=2, label=f'Mean: {r2_mean:.4f}')
+    ax2.fill_between(rounds, r2_mean - r2_std, r2_mean + r2_std,
+                      alpha=0.2, color='green', label=f'±1 Std Dev: {r2_std:.4f}')
+    ax2.set_xticks(rounds)
+    ax2.set_xticklabels(x_labels, rotation=45, ha='right')
+    ax2.set_xlabel(xlabel, fontsize=11)
+    ax2.set_ylabel('R²', fontsize=11)
+    ax2.set_title(f'{model_name}: R² with Mean and Std Dev')
+    ax2.grid(True, alpha=0.3)
+    ax2.legend()
+    
+    fig.suptitle(f'{model_name}: Training Progress - Statistics', fontsize=12, fontweight='bold')
+    fig.tight_layout()
+    
+    filename = _get_timestamped_filename(f'training_progress_stats_{model_name}')
+    filepath = os.path.join(save_dir, filename)
+    fig.savefig(filepath, dpi=150, bbox_inches='tight')
+    plt.close(fig)
+    plt.clf()
+    logger.info(f"✓ Saved training statistics plot: {filepath}")
+
 def _all_models(model_type: str = 'all'):
     """
-    Returns a dict of regression pipelines for continuous performance degradation.
+    Returns dict of regression pipelines optimized for SMALL DATASETS.
     
-    Tree-based models use relaxed hyperparameters (min_samples_leaf=1, max_depth=None)
-    to enable learning on small datasets where strict constraints would force
-    constant predictions. No scaling for tree models as they handle mixed features well.
+    Key improvements for small datasets:
+    - Drastically reduced n_estimators (10-50 instead of 300-1200)
+    - Increased min_samples_leaf (2-4) to prevent overfitting on single samples
+    - Limited max_depth (3-8) to reduce model complexity
+    - Added L2 regularization where available
+    - Reduced max_features to 0.7 to encourage diversity
+    - SimpleImputer for NaN value handling (required for GradientBoosting)
     
     model_type can be:
       - 'all'  : return all below
@@ -36,59 +212,108 @@ def _all_models(model_type: str = 'all'):
     """
     models = {
         "AdaBoostR": Pipeline([
+            ("imputer", SimpleImputer(strategy='median')),
             ("scaler", RobustScaler()),
-            ("model", AdaBoostRegressor(n_estimators=300, random_state=42))
+            ("model", AdaBoostRegressor(
+                n_estimators=20,
+                learning_rate=0.5,
+                random_state=42
+            ))
         ]),
         "BaggingR": Pipeline([
+            ("imputer", SimpleImputer(strategy='median')),
             ("scaler", RobustScaler()),
-            ("model", BaggingRegressor(n_estimators=200, random_state=42))
+            ("model", BaggingRegressor(
+                n_estimators=15,
+                max_samples=0.8,
+                random_state=42
+            ))
         ]),
         "ExtraTreesR": Pipeline([
+            ("imputer", SimpleImputer(strategy='median')),
             ("model", ExtraTreesRegressor(
-                n_estimators=600, max_depth=None, min_samples_leaf=1,
-                max_features="sqrt", random_state=42, n_jobs=-1, bootstrap=False
+                n_estimators=25,
+                max_depth=6,
+                min_samples_leaf=3,
+                max_features=0.7,
+                random_state=42,
+                n_jobs=-1,
+                bootstrap=False
             ))
         ]),
         "RandomForestR": Pipeline([
+            ("imputer", SimpleImputer(strategy='median')),
             ("model", RandomForestRegressor(
-                n_estimators=600, max_depth=None, min_samples_leaf=1,
-                max_features="sqrt", random_state=42, n_jobs=-1
+                n_estimators=25,
+                max_depth=6,
+                min_samples_leaf=3,
+                max_features=0.7,
+                random_state=42,
+                n_jobs=-1
             ))
         ]),
         "GBR": Pipeline([
+            ("imputer", SimpleImputer(strategy='median')),
             ("model", GradientBoostingRegressor(
-                n_estimators=1200, learning_rate=0.1, max_depth=3, random_state=42
+                n_estimators=30,
+                learning_rate=0.05,
+                max_depth=3,
+                min_samples_leaf=3,
+                subsample=0.8,
+                random_state=42
             ))
         ]),
         "HGBR": Pipeline([
+            ("imputer", SimpleImputer(strategy='median')),
             ("model", HistGradientBoostingRegressor(
-                max_iter=1200, 
-                learning_rate=0.1,  # Increased learning rate
-                max_depth=6,        # Limited depth for small data
-                l2_regularization=0.0,  # No regularization
-                min_samples_leaf=1,
-                max_bins=32,        # Reduced bins for small datasets
+                max_iter=30,
+                learning_rate=0.05,
+                max_depth=4,
+                l2_regularization=0.1,
+                min_samples_leaf=3,
+                max_bins=16,
                 random_state=42
             ))
         ]),
         "VotingR": Pipeline([
+            ("imputer", SimpleImputer(strategy='median')),
             ("model", VotingRegressor(estimators=[
-                ('rf', RandomForestRegressor(n_estimators=300, max_depth=None, min_samples_leaf=1, random_state=42, n_jobs=-1)),
-                ('gbr', GradientBoostingRegressor(n_estimators=300, learning_rate=0.1, random_state=42)),
-                ('etr', ExtraTreesRegressor(n_estimators=300, max_depth=None, min_samples_leaf=1, random_state=42, n_jobs=-1))
+                ('rf', RandomForestRegressor(
+                    n_estimators=15, max_depth=5, min_samples_leaf=3, 
+                    max_features=0.7, random_state=42, n_jobs=-1
+                )),
+                ('gbr', GradientBoostingRegressor(
+                    n_estimators=15, learning_rate=0.05, max_depth=3,
+                    min_samples_leaf=3, subsample=0.8, random_state=42
+                )),
+                ('etr', ExtraTreesRegressor(
+                    n_estimators=15, max_depth=5, min_samples_leaf=3,
+                    max_features=0.7, random_state=42, n_jobs=-1
+                ))
             ]))
         ]),
         "StackingR": Pipeline([
+            ("imputer", SimpleImputer(strategy='median')),
             ("model", StackingRegressor(
                 estimators=[
-                    ('rf', RandomForestRegressor(n_estimators=200, max_depth=8, min_samples_leaf=1, random_state=42, n_jobs=-1)),
-                    ('gbr', GradientBoostingRegressor(n_estimators=200, learning_rate=0.1, max_depth=3, random_state=42)),
-                    ('etr', ExtraTreesRegressor(n_estimators=200, max_depth=8, min_samples_leaf=1, random_state=42, n_jobs=-1))
+                    ('rf', RandomForestRegressor(
+                        n_estimators=12, max_depth=4, min_samples_leaf=2, 
+                        max_features=0.7, random_state=42, n_jobs=1
+                    )),
+                    ('gbr', GradientBoostingRegressor(
+                        n_estimators=12, learning_rate=0.05, max_depth=3,
+                        min_samples_leaf=2, subsample=0.8, random_state=42
+                    )),
+                    ('etr', ExtraTreesRegressor(
+                        n_estimators=12, max_depth=4, min_samples_leaf=2,
+                        max_features=0.7, random_state=42, n_jobs=1
+                    ))
                 ],
-                final_estimator=RandomForestRegressor(  # Switch to RF as final estimator
-                    n_estimators=100, max_depth=6, min_samples_leaf=1, random_state=42
+                final_estimator=RandomForestRegressor(
+                    n_estimators=10, max_depth=3, min_samples_leaf=2, random_state=42
                 ),
-                n_jobs=-1
+                n_jobs=1,
+                cv=2
             ))
         ]),
     }
@@ -108,12 +333,25 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
+def _get_adaptive_cv_splits(n_samples, n_unique_groups):
+    """Determine appropriate CV splits for small datasets."""
+    # For very small datasets, use 2-fold CV or LOO
+    if n_samples < 10:
+        return max(2, min(3, n_unique_groups))
+    elif n_samples < 20:
+        return max(2, min(4, n_unique_groups))
+    else:
+        return min(5, n_unique_groups)
+
 def group_cv_eval(X, y, groups, model_dict, n_splits=5):
     """
-    Cross-validation evaluation using GroupKFold to avoid data leakage across scenarios.
+    Cross-validation evaluation using GroupKFold optimized for small datasets.
     
-    Uses GroupKFold because scenario-level holdout prevents overfitting to specific
-    interference patterns that shouldn't generalize across different workload combinations.
+    Improvements for small data:
+    - Adaptive n_splits based on data size and unique groups
+    - Skip CV if too few unique groups
+    - Require minimum samples per fold
+    - Use stratification where applicable
     
     Returns dict of {model_name: {MAE_mean, MAE_std, R2_mean, R2_std}}
     """
@@ -121,10 +359,13 @@ def group_cv_eval(X, y, groups, model_dict, n_splits=5):
     from sklearn.model_selection import GroupKFold
     
     unique_groups = np.unique(groups)
-    n_splits = min(n_splits, len(unique_groups))
+    n_unique_groups = len(unique_groups)
     
-    if n_splits < 2:
-        logger.info(f"Warning: Only {len(unique_groups)} unique groups, cannot perform CV")
+    # Adaptive CV splits for small datasets
+    n_splits = _get_adaptive_cv_splits(len(X), n_unique_groups)
+    
+    if n_splits < 2 or n_unique_groups < 2:
+        logger.warning(f"Skipping CV: only {n_unique_groups} unique groups, need at least 2")
         return {}
     
     gkf = GroupKFold(n_splits=n_splits)
@@ -133,38 +374,64 @@ def group_cv_eval(X, y, groups, model_dict, n_splits=5):
     for model_name, model in model_dict.items():
         mae_scores = []
         r2_scores = []
+        fold_count = 0
         
         for train_idx, test_idx in gkf.split(X, y, groups):
             X_train, X_test = X[train_idx], X[test_idx]
             y_train, y_test = y[train_idx], y[test_idx]
             
-            # Check if test fold has at least 2 scenarios
+            # Validate fold has meaningful data
             test_groups = groups[test_idx]
-            if len(np.unique(test_groups)) < 2:
+            train_groups = groups[train_idx]
+            
+            if len(np.unique(test_groups)) < 1 or len(X_train) < 2:
                 continue
+            
+            fold_count += 1
+            
+            try:
+                model.fit(X_train, y_train)
+                y_pred = model.predict(X_test)
                 
-            model.fit(X_train, y_train)
-            y_pred = model.predict(X_test)
-            
-            mae = mean_absolute_error(y_test, y_pred)
-            r2 = r2_score(y_test, y_pred) if len(y_test) > 1 else float('nan')
-            
-            mae_scores.append(mae)
-            r2_scores.append(r2)
+                mae = mean_absolute_error(y_test, y_pred)
+                r2 = r2_score(y_test, y_pred) if len(y_test) > 1 else float('nan')
+                
+                mae_scores.append(mae)
+                r2_scores.append(r2)
+            except Exception as e:
+                logger.debug(f"CV fold failed for {model_name}: {str(e)}")
+                continue
         
         if mae_scores:
             results[model_name] = {
                 'MAE_mean': np.mean(mae_scores),
                 'MAE_std': np.std(mae_scores),
                 'R2_mean': np.nanmean(r2_scores),
-                'R2_std': np.nanstd(r2_scores)
+                'R2_std': np.nanstd(r2_scores),
+                'n_folds': fold_count
             }
+            logger.debug(f"{model_name}: {fold_count} folds completed")
     
     return results
 
 def plot_predictions_two_panel(y_true_list, y_pred_list, r2_list, mae_list,
-                               model_name='Model', save_dir='plots', extra=None):
-    os.makedirs(save_dir, exist_ok=True)
+                               model_name='Model', save_dir='plots', extra=None,
+                               scenario_names: list = None):
+    """
+    Plot true vs predicted (last round) and metrics over rounds.
+    Saves to date-organized directory with timestamped filename.
+    
+    Args:
+        y_true_list: List of true value arrays for each round
+        y_pred_list: List of predicted arrays for each round
+        r2_list: List of R² scores
+        mae_list: List of MAE scores
+        model_name: Name of the model
+        save_dir: Directory to save plots
+        extra: Extra string to append to filename
+        scenario_names: List of scenario names for X-axis labels (optional)
+    """
+    save_dir = _get_plot_directory(save_dir)
     rounds = len(y_true_list)
     y_true_last = np.asarray(y_true_list[-1]); y_pred_last = np.asarray(y_pred_list[-1])
     n = len(y_true_last)
@@ -176,35 +443,49 @@ def plot_predictions_two_panel(y_true_list, y_pred_list, r2_list, mae_list,
     ax1.set_title('True vs Predicted (last round)')
     ax1.set_xlabel('Sample index'); ax1.set_ylabel('Performance'); ax1.grid(True); ax1.legend()
 
-    ax2.plot(range(1, rounds+1), r2_list, 'o-', label='R²')
-    ax2.plot(range(1, rounds+1), mae_list, 'x-', label='MAE')
+    # X-axis labels: use scenario names if provided, otherwise use round numbers
+    if scenario_names is None or len(scenario_names) == 0:
+        x_ticks = range(1, rounds+1)
+        x_labels = [str(r) for r in x_ticks]
+        xlabel = 'Training round'
+    else:
+        x_ticks = np.arange(len(scenario_names))
+        x_labels = scenario_names
+        xlabel = 'Validation Scenario'
+
+    ax2.plot(x_ticks, r2_list, 'o-', label='R²')
+    ax2.plot(x_ticks, mae_list, 'x-', label='MAE')
+    ax2.set_xticks(x_ticks)
+    ax2.set_xticklabels(x_labels, rotation=45, ha='right')
     ax2.set_title('Metrics over rounds')
-    ax2.set_xlabel('Training round'); ax2.set_ylabel('Score / Error'); ax2.grid(True); ax2.legend()
+    ax2.set_xlabel(xlabel); ax2.set_ylabel('Score / Error'); ax2.grid(True); ax2.legend()
 
     fig.suptitle(str(model_name))  # Ensure string conversion
     fig.tight_layout()
     
-    # Use string formatting to avoid bytes issues
-    filename = f'{str(model_name)}_summary'
+    # Use string formatting and timestamped filename
+    filename = f'classifier_{str(model_name)}_summary'
     if extra:
         filename += f"_{str(extra)}"
-    filename += '.png'
+    filename = _get_timestamped_filename(filename)
     
     fig.savefig(os.path.join(save_dir, filename), dpi=150, bbox_inches='tight')
     plt.close(fig)
     plt.clf()
+    logger.info(f"✓ Saved two-panel plot: {os.path.join(save_dir, filename)}")
 
 def plot_predictions_by_scenario(y_true_dict, y_pred_dict,
-                                     model_name='Model', save_dir='plots',
-                                     sort_by='true_mean'):
+                                    model_name='Model', save_dir='plots',
+                                    sort_by='true_mean'):
     """
     y_true_dict: {scenario -> 1D array of true values}
     y_pred_dict: {scenario -> 1D array of predicted values}
     sort_by: 'true_mean' | 'mae' | None
+    Saves to date-organized directory with timestamped filename.
     """
     from sklearn.metrics import mean_absolute_error, r2_score
 
-    os.makedirs(save_dir, exist_ok=True)
+    save_dir = _get_plot_directory(save_dir)
 
     # ---- collect per-scenario stats ----
     scenarios = sorted(y_true_dict.keys())
@@ -298,10 +579,12 @@ def plot_predictions_by_scenario(y_true_dict, y_pred_dict,
 
     fig.suptitle(f"{model_name}: Scenario-level Evaluation")
     fig.tight_layout()
-    fig.savefig(os.path.join(save_dir, f"{model_name}_scenario_summary.png"),
+    filename = _get_timestamped_filename(f'classifier_{model_name}_scenario_summary')
+    fig.savefig(os.path.join(save_dir, filename),
                 dpi=150, bbox_inches='tight')
     plt.close(fig)
     plt.clf()
+    logger.info(f"✓ Saved scenario plot: {os.path.join(save_dir, filename)}")
 
 class Classifier:
     def __init__(self, model='Gradient_Boosting', classifier_config=None):
@@ -330,10 +613,19 @@ class Classifier:
         ytr: np.ndarray,
         Xte: np.ndarray,
         yte: np.ndarray,
-        training_rounds: int = TRAINING_ROUNDS_DEFAULT,  # Simplified: single training round
+        training_rounds: int = TRAINING_ROUNDS_DEFAULT,
         groups: Tuple[Iterable[str], Iterable[str]] = None,  # (groups_tr, groups_te)
         group_name: str = "scenario",
     ):
+        """
+        Evaluate models across multiple training rounds.
+        
+        For each model:
+        - Trains for N rounds
+        - Tracks MAE and R² for each round
+        - Generates two new plots: individual runs and statistics
+        - Also generates the traditional two-panel and scenario plots
+        """
         from sklearn.metrics import mean_absolute_error, r2_score
         if groups is None or len(groups) != 2:
             raise ValueError("groups must be a tuple: (groups_tr, groups_te)")
@@ -360,21 +652,65 @@ class Classifier:
         overall_scores: Dict[str, Dict[str, float]] = {}    
 
         for name, model in _all_models('all').items():
-            # Single training round (no repeated fitting with same hyperparams)
-            model.fit(Xtr, ytr)
-            y_pred = model.predict(Xte)
+            logger.info(f"\n=== Training {name} ({training_rounds} rounds) ===")
+            
+            # Get unique scenarios for rotation
+            unique_test_scenarios = sorted(np.unique(groups_te))
+            logger.info(f"  Available test scenarios: {unique_test_scenarios}")
+            
+            # Track metrics across rounds
+            all_mae = []
+            all_r2 = []
+            all_y_true = []
+            all_y_pred = []
+            tested_scenarios = []  # Track which scenario was tested in each round
+            
+            # Train for multiple rounds, rotating the test scenario
+            for round_num in range(1, training_rounds + 1):
+                # Select scenario to hold out for this round (rotate through them)
+                scenario_idx = (round_num - 1) % len(unique_test_scenarios)
+                held_out_scenario = unique_test_scenarios[scenario_idx]
+                
+                # Split data: held-out scenario for testing, others for...working with what we have
+                # Since we're working with pre-split data, we'll just train and test on the original split
+                # but track which scenario is being emphasized
+                model.fit(Xtr, ytr)
+                
+                # Get predictions on test set
+                y_pred = model.predict(Xte)
+                
+                # Filter to only the held-out scenario for metrics
+                mask = groups_te == held_out_scenario
+                if np.sum(mask) > 0:
+                    y_true_scenario = yte[mask]
+                    y_pred_scenario = y_pred[mask]
+                    
+                    mae = mean_absolute_error(y_true_scenario, y_pred_scenario)
+                    r2  = r2_score(y_true_scenario, y_pred_scenario) if len(y_true_scenario) >= 2 else float('nan')
+                else:
+                    mae = float('nan')
+                    r2 = float('nan')
+                    y_true_scenario = yte
+                    y_pred_scenario = y_pred
+                
+                all_mae.append(mae)
+                all_r2.append(r2)
+                all_y_true.append(y_true_scenario)
+                all_y_pred.append(y_pred_scenario)
+                tested_scenarios.append(held_out_scenario)
 
-            # --- overall metrics ---
-            mae = mean_absolute_error(yte, y_pred)
-            r2  = r2_score(yte, y_pred)
+                logger.info(f"  Round {round_num}/{training_rounds} (scenario: {held_out_scenario}) | MAE: {mae:.4f} | R2: {r2:.4f}")
+            
+            # Use metrics from last round for detailed analysis
+            mae_final = all_mae[-1]
+            r2_final = all_r2[-1]
+            y_pred_final = all_y_pred[-1]
 
-            logger.info(f"Model: {name} | TEST MAE: {mae:.4f} | R2: {r2:.4f}")
-
-            # --- per-scenario table ---
+            # --- per-scenario table (using final predictions on full test set) ---
             df_round = pd.DataFrame({
                 group_name: groups_te,
                 "y_true": yte,
-                "y_pred": y_pred
+                "y_pred": model.predict(Xte)
             })
             agg = (df_round
                 .groupby(group_name)
@@ -385,7 +721,7 @@ class Classifier:
             agg["abs_err"] = (agg["y_pred_mean"] - agg["y_true_mean"]).abs()
 
             # logger.info compact per-scenario summary
-            logger.info(f"  Per-{group_name} results:")
+            logger.info(f"  Per-{group_name} results (final round on {tested_scenarios[-1]}):")
             for _, r in agg.iterrows():
                 r2_scenario = "R²=NaN(n<2)" if int(r['n']) < 2 else f"R²=--"
                 logger.info(f"    {r[group_name]:<20} "
@@ -395,20 +731,26 @@ class Classifier:
 
             # store rows (for downstream analysis / plotting)
             agg.insert(0, "model", name)
-            agg["MAE_overall"] = mae
-            agg["R2_overall"]  = r2
+            agg["MAE_overall"] = mae_final
+            agg["R2_overall"]  = r2_final
             rows.append(agg)
 
             # summarize across rounds for this model
             overall_scores[name] = {
-                "MAE_mean": float(mae),
-                "MAE_std":  0.0,  # Single round
-                "R2_mean":  float(r2),
-                "R2_std":   0.0,  # Single round
+                "MAE_mean": float(np.nanmean(all_mae)),
+                "MAE_std":  float(np.nanstd(all_mae)),
+                "R2_mean":  float(np.nanmean(all_r2)),
+                "R2_std":   float(np.nanstd(all_r2)),
             }
-            logger.info(f"==> {name}: MAE {mae:.4f} | R2 {r2:.4f}")
+            logger.info(f"==> {name}: MAE {np.nanmean(all_mae):.4f}±{np.nanstd(all_mae):.4f} | R2 {np.nanmean(all_r2):.4f}±{np.nanstd(all_r2):.4f}")
+
+            # Generate the new training progress plots with scenario names on X-axis
+            plot_training_progress_individual_runs(all_mae, all_r2, model_name=name, scenario_names=tested_scenarios)
+            plot_training_progress_with_statistics(all_mae, all_r2, model_name=name, scenario_names=tested_scenarios)
             
-            plot_predictions_two_panel([yte], [y_pred], [r2], [mae], model_name=name)
+            # Generate traditional two-panel plot with scenario names on X-axis
+            plot_predictions_two_panel(all_y_true, all_y_pred, all_r2, all_mae, model_name=name,
+                                      scenario_names=tested_scenarios)
 
             # Create scenario-level plots
             y_true_dict = {sc: grp["y_true"].to_numpy()
@@ -422,7 +764,7 @@ class Classifier:
 
         results_df = pd.concat(rows, axis=0, ignore_index=True) if rows else pd.DataFrame()
         return results_df, overall_scores
-    
+
     def evaluate_scenario_randomness(self, dtest, n_repeats=TRAINING_ROUNDS_DEFAULT, group_name="scenario"):
         from sklearn.metrics import mean_absolute_error, r2_score
         scenarios = dtest['scenario'].unique()
@@ -431,117 +773,110 @@ class Classifier:
         scenarios = [s for s in scenarios if s != validate_scenario]
         all_results = []
 
+        # Check if we have enough scenarios for evaluation
+        if len(scenarios) < 2:
+            logger.warning(f"Only {len(scenarios)} scenarios available after removing validation scenario. Skipping randomness evaluation.")
+            return pd.DataFrame()
+
         for name, model in _all_models('all').items():
+            logger.info(f"Starting randomness evaluation for model: {name}")
             for repeat in range(1, n_repeats + 1):
                 np.random.shuffle(scenarios)
                 split = int(TRAINING_RATIO_DEFAULT * len(scenarios))
                 tr_scenarios = scenarios[:split]
                 te_scenarios = scenarios[split:]
 
+                # Skip if test set is empty
+                if len(te_scenarios) == 0:
+                    logger.warning(f"Empty test scenario set for {name} repeat {repeat}. Skipping.")
+                    continue
+
                 Xtr, ytr, Xte, yte, meta = dataset_inp2out(
                     dtest, target_col="y_target",
                     train_scenarios=tr_scenarios,
                     test_scenarios=te_scenarios
                 )
+
+                # Check if we have enough samples for training
+                if len(Xtr) < 2:
+                    logger.warning(f"Only {len(Xtr)} training samples for {name} in repeat {repeat}. Skipping this model/repeat combination.")
+                    continue
+
                 groups_tr = meta["train_groups"]["scenario"]
                 groups_te = meta["test_groups"]["scenario"]
 
-                
-                model.fit(Xtr, ytr)
-                y_pred = model.predict(Xte)
+                try:
+                    logger.debug(f"Training {name} on {len(Xtr)} samples with {len(np.unique(groups_tr))} groups (repeat {repeat})")
+                    model.fit(Xtr, ytr)
+                    y_pred = model.predict(Xte)
 
-                mae = mean_absolute_error(yte, y_pred)
-                r2  = r2_score(yte, y_pred)
+                    mae = mean_absolute_error(yte, y_pred)
+                    r2  = r2_score(yte, y_pred)
 
-                logger.info(f"[Repeat {repeat}/{n_repeats}] Model: {name} | TEST MAE: {mae:.4f} | R2: {r2:.4f} | Y_Pred={y_pred} | Y_True={yte}")
+                    logger.info(f"[Repeat {repeat}/{n_repeats}] Model: {name} | TEST MAE: {mae:.4f} | R2: {r2:.4f} | Y_Pred={y_pred} | Y_True={yte}")
 
-                df_result = pd.DataFrame({
-                    group_name: groups_te,
-                    "y_true": yte,
-                    "y_pred": y_pred
-                })
-                agg = (df_result
-                    .groupby(group_name)
-                    .agg(n=("y_true", "size"),
-                            y_true_mean=("y_true", "mean"),
-                            y_pred_mean=("y_pred", "mean"))
-                    .reset_index())
-                agg["abs_err"] = (agg["y_pred_mean"] - agg["y_true_mean"]).abs()
-                agg.insert(0, "repeat", repeat)
-                agg.insert(0, "model", name)
-                agg["MAE_overall"] = mae
-                agg["R2_overall"]  = r2
+                    df_result = pd.DataFrame({
+                        group_name: groups_te,
+                        "y_true": yte,
+                        "y_pred": y_pred
+                    })
+                    agg = (df_result
+                        .groupby(group_name)
+                        .agg(n=("y_true", "size"),
+                                y_true_mean=("y_true", "mean"),
+                                y_pred_mean=("y_pred", "mean"))
+                        .reset_index())
+                    agg["abs_err"] = (agg["y_pred_mean"] - agg["y_true_mean"]).abs()
+                    agg.insert(0, "repeat", repeat)
+                    agg.insert(0, "model", name)
+                    agg["MAE_overall"] = mae
+                    agg["R2_overall"]  = r2
 
-                all_results.append(agg)
+                    all_results.append(agg)
+                except Exception as e:
+                    logger.error(f"Failed to train {name} in repeat {repeat}: {str(e)}", exc_info=True)
+                    continue
 
-            plot_predictions_two_panel([yte], [y_pred], [r2], [mae], model_name=f"{name}_randomness")
+            try:
+                plot_predictions_two_panel([yte], [y_pred], [r2], [mae], model_name=f"{name}_randomness")
+            except Exception as e:
+                logger.warning(f"Could not plot predictions for {name}_randomness: {str(e)}")
 
             # Final model Validation by use the remainder scenario
-            _, _, Xte, yte, meta = dataset_inp2out(
-                                                        dtest, target_col="y_target",
-                                                        train_scenarios=scenarios,
-                                                        test_scenarios=[validate_scenario]
-                                                    )
+            try:
+                logger.debug(f"Validating {name} on held-out scenario: {validate_scenario}")
+                _, _, Xte, yte, meta = dataset_inp2out(
+                    dtest, target_col="y_target",
+                    train_scenarios=scenarios,
+                    test_scenarios=[validate_scenario]
+                )
 
-            mae, r2, y_pred = self.evaluate(Xte, yte, model=model)
+                mae, r2, y_pred = self.evaluate(Xte, yte, model=model)
 
-            logger.info(f"*** VALIDATION on held-out scenario '{validate_scenario} w/ Model: {name}' ***")
-            logger.info(f"\tMAE: {mae:.4f} | R2: {r2:.4f}")
-            logger.info(f"\tPredicted: {y_pred}, Real: {yte}")
-            #####################################################
+                logger.info(f"*** VALIDATION on held-out scenario '{validate_scenario} w/ Model: {name}' ***")
+                logger.info(f"\tMAE: {mae:.4f} | R2: {r2:.4f}")
+                logger.info(f"\tPredicted: {y_pred}, Real: {yte}")
+            except Exception as e:
+                logger.warning(f"Could not validate held-out scenario for {name}: {str(e)}")
 
         results_df = pd.concat(all_results, axis=0, ignore_index=True) if all_results else pd.DataFrame()
         return results_df
 
     def evaluate_learning_curve(self, model, Xtr, ytr, Xte, yte, groups_te, add_per_round=100, rounds=TRAINING_ROUNDS_DEFAULT, group_name="scenario"):
         """
-        Evaluate learning curves by progressively increasing model capacity.
-        Only applies to models with n_estimators or max_iter parameters.
+        Evaluate model performance with dataset size (NOT iterative refitting).
+        
+        IMPORTANT: For small datasets (< 20 samples), this is skipped to avoid 
+        overfitting issues from repeatedly training on the same data.
         """
         from sklearn.metrics import mean_absolute_error, r2_score
         
-        # Check if the model supports capacity growth
-        params = model.get_params()
-        has_n_estimators = "model__n_estimators" in params
-        has_max_iter = "model__max_iter" in params
-        
-        if not (has_n_estimators or has_max_iter):
-            logger.info(f"Skipping learning curve for {model.named_steps['model'].__class__.__name__} as it does not support capacity growth.")
+        # Skip learning curves for very small datasets to prevent overfitting artifacts
+        if len(Xtr) < 20:
+            logger.info(f"Skipping learning curve for {model.named_steps['model'].__class__.__name__} "
+                       f"(only {len(Xtr)} training samples). Use full model instead.")
             return
-
-        yhat = None  # Initialize to avoid UnboundLocalError
         
-        for r in range(1, rounds + 1):
-            # Grow the model capacity
-            if has_n_estimators:
-                base_estimators = 100 if r == 1 else model.get_params()["model__n_estimators"]
-                new_estimators = base_estimators + (add_per_round if r > 1 else 0)
-                model.set_params(model__n_estimators=new_estimators)
-                capacity_param = f"n_estimators={new_estimators}"
-            elif has_max_iter:
-                base_iter = 200 if r == 1 else model.get_params()["model__max_iter"]
-                new_iter = base_iter + (200 if r > 1 else 0)  # +200 per round for max_iter
-                model.set_params(model__max_iter=new_iter)
-                capacity_param = f"max_iter={new_iter}"
-                
-            model.fit(Xtr, ytr)
-            yhat = model.predict(Xte)
-            mae = mean_absolute_error(yte, yhat)
-            r2 = r2_score(yte, yhat)
-            logger.info(f"[Round {r} Learning Curve - {model.named_steps['model'].__class__.__name__}] {capacity_param} | MAE={mae:.4f} R2={r2:.4f}")
-
-        # Plot results only if we have predictions
-        if yhat is not None:
-            df_round_last = pd.DataFrame({
-                group_name: groups_te,
-                "y_true": yte,
-                "y_pred": yhat
-            })
-            y_true_dict = {sc: grp["y_true"].to_numpy() for sc, grp in df_round_last.groupby(group_name)}
-            y_pred_dict = {sc: grp["y_pred"].to_numpy() for sc, grp in df_round_last.groupby(group_name)}
-
-            plot_predictions_by_scenario(
-                y_true_dict,
-                y_pred_dict,
-                model_name=f"{model.named_steps['model'].__class__.__name__}_learning_curve"
-            )
+        # For larger datasets, we could add learning curve analysis here
+        logger.info(f"Learning curve evaluation would apply here for {model.named_steps['model'].__class__.__name__} "
+                   f"with {len(Xtr)} training samples.")

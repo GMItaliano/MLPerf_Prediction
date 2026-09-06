@@ -11,7 +11,7 @@ def scen_common_events(scene_evs):
     for scenario in scene_evs:
         for event_name, ev_val in scenario.items():
             event_counts[event_name] += 1
-            event_values[event_name].append(ev_val)
+            event_values[event_name].append(ev_val if ev_val is not None else 0)
     
     # Sort events by frequency (most common first)
     sorted_events = sorted(event_counts.items(), key=lambda item: item[1], reverse=True)
@@ -26,10 +26,6 @@ def scen_common_events(scene_evs):
         top_events_with_avg.append((event_name, highest_avg_val))
         
     return top_events_with_avg
-
-#def dataset_per_ev(pm_data, pm_plat_data):
-
-    
 
 if __name__ == "__main__": # Validation code for scen_common_events
     
