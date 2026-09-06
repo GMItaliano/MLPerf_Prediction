@@ -1,6 +1,10 @@
 import numpy as np
 import os
+import sys
 import pandas as pd
+
+# Add parent directory to path so we can import logger_setup
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # Libraries models and preprocessing
 from sklearn.model_selection import train_test_split, GridSearchCV, TimeSeriesSplit, cross_val_score, GroupKFold
@@ -17,8 +21,8 @@ from sklearn.metrics import mean_absolute_error, r2_score, mean_squared_error
 
 
 ## LOGGING SETUP
-from logger_setup import setup_logger
-logger = setup_logger("forecast_trainer", log_file="forecast_trainer.log")
+from logger_setup import get_logger
+logger = get_logger("forecast_trainer")
 
 def _prepare_data(dataset):
     # df_event = tidy per-event DataFrame (across selected training scenarios)

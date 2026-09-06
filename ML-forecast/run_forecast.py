@@ -1,4 +1,5 @@
 import os
+import sys
 from matplotlib import pyplot as plt
 import pandas as pd
 import numpy as np
@@ -6,14 +7,21 @@ import numpy as np
 import yaml
 import json
 
+# Add parent directory to path so we can import logger_setup
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 from forecastTrainer import ForecastTrainer, plot_predictions_per_round
 from dataset._data_transform import data_transform
 from dataset.create_dataset import DatasetCreator
 
 from sklearn.metrics import mean_absolute_error, r2_score
 
-from logger_setup import setup_logger
-logger = setup_logger("run_forecast", log_file="run_forecast.log")
+from logger_setup import get_logger
+logger = get_logger("run_forecast")
+
+PLOTS_PATH = "plots"
+if not os.path.exists(PLOTS_PATH):
+    os.makedirs(PLOTS_PATH)
 
 def _forecast_config(file: str) -> dict:
     try:
@@ -82,16 +90,16 @@ def model_testing():
     from sklearn.ensemble import HistGradientBoostingRegressor
 
     models = {
-        #"Random_Forest": RandomForestRegressor(n_estimators=800, max_depth=10),
-        # "Linear_Regression": Pipeline([
-        #     ("scaler", RobustScaler()),
-        #     ("model", LinearRegression())
-        # ]),
-        # "SVR_Improved": Pipeline([
-        #     ("scaler", RobustScaler()),
-        #     ("model", SVR(kernel='rbf', gamma='scale', C=100.0, epsilon=1))
-        # ]),
-        #"Extra_Trees": ExtraTreesRegressor(n_estimators=700, max_depth=10, min_samples_leaf=10, max_features=0.5),
+        "Random_Forest": RandomForestRegressor(n_estimators=800, max_depth=10),
+        "Linear_Regression": Pipeline([
+            ("scaler", RobustScaler()),
+            ("model", LinearRegression())
+        ]),
+        "SVR_Improved": Pipeline([
+            ("scaler", RobustScaler()),
+            ("model", SVR(kernel='rbf', gamma='scale', C=100.0, epsilon=1))
+        ]),
+        "Extra_Trees": ExtraTreesRegressor(n_estimators=700, max_depth=10, min_samples_leaf=10, max_features=0.5),
         "Gradient_Boosting": Pipeline([
             ("scaler", RobustScaler()),
             ("model", GradientBoostingRegressor(n_estimators=800, max_depth=5, learning_rate=0.1))
@@ -181,13 +189,15 @@ class ForecastPipeline:
             logger.info(f"-- Model: {name}, \t Train metrics: MAE={mae}, R2={r2}")
 
             idx = np.arange(len(y_te))  # sample number 0..N-1
+
+            filename = f"{name}_validation_round{round+1}-{test_scenarios}_fit.png"
             plt.figure()
             plt.plot(idx, y_te,  label="target (test)", linewidth=1.5)
             plt.plot(idx, y_pred, label="prediction",   linewidth=1.5, linestyle="--")
             plt.xlabel("sample #"); plt.ylabel("target")
             plt.title(f"{name} – test fit\nMAE={mae:.2f}  R²={r2:.3f}")
             plt.legend(); plt.tight_layout()
-            plt.savefig(f"{name}_validation_round{round+1}-{test_scenarios}_fit.png")  # use your round var
+            plt.savefig(os.path.join(PLOTS_PATH, filename))  # use your round var
             plt.close()
 
 
@@ -205,9 +215,6 @@ class ForecastPipeline:
         #     val_scenario = scenarios_list.pop(3)
         # else:
         #     val_scenario = scenarios_list.pop() if scenarios_list else "none"
-        #logger.info(f" Validation scenario held out: {val_scenario}")
-
-        import matplotlib.pyplot as plt
 
         for round in range(training_rounds):
             logger.info(f" Round {round+1}/{training_rounds}")
