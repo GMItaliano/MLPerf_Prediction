@@ -134,6 +134,11 @@ def only_specific_events(pm_data, specific_events):
     filtered_data = {}
     for scenario, df in pm_data.items():
         filtered_cols = [col for col in df.columns if col in specific_events]
+        missing = sorted(set(specific_events) - set(df.columns))
+        if not filtered_cols:
+            raise ValueError(f"No configured events found in scenario {scenario!r}")
+        if missing:
+            logging.warning("Scenario %s is missing configured events: %s", scenario, missing)
         filtered_data[scenario] = df[filtered_cols]
 
     return filtered_data

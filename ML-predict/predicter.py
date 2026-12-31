@@ -1,4 +1,7 @@
 import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import numpy as np
 import pandas as pd
 from typing import Tuple, Iterable, Dict, Any
@@ -16,7 +19,7 @@ from sklearn.model_selection import GroupKFold
 from dataset.create_dataset import dataset_inp2out
 
 
-from logging_setup import get_logger
+from logger_setup import get_logger
 
 logger = get_logger(__name__)
 

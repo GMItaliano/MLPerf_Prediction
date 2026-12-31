@@ -46,7 +46,7 @@ def _random_split(scenarios, ratio=RATIO_TRAIN_TEST, seed=TRAIN_SEED):
     k = int(len(arr) * ratio)
 
     # mantain solo in the test set if present
-    if "solo" in arr[k:]:
+    if "solo" in arr[:k]:
         arr = np.array([s for s in arr if s != "solo"])
         rng.shuffle(arr)
         k = int(len(arr) * ratio)
@@ -65,7 +65,11 @@ class Run_Classifier:
             fname = os.path.basename(path)
             evs_cfg = self.dataset_config.get("use_ExtractAI_events", None)
             if isinstance(evs_cfg, dict):
-                spec_evs = evs_cfg.get(fname, {})
+                if fname not in evs_cfg:
+                    raise ValueError(f"No event list configured for benchmark {fname!r}")
+                spec_evs = evs_cfg[fname]
+                if not spec_evs:
+                    raise ValueError(f"Event list for benchmark {fname!r} is empty")
             else:
                 spec_evs = None
             data, data_cfg = data_transform(path, specific_events=spec_evs)
@@ -156,7 +160,7 @@ class Run_Classifier:
         scen_df = self._prepare_datasets(tmp_data, tmp_cfg)
 
         scenarios = scen_df['scenario'].unique().tolist()
-        logger.info("Available scenarios:", scenarios)
+        logger.info("Available scenarios: %s", scenarios)
         tr_scen, te_scen = _random_split(scenarios, ratio=RATIO_TRAIN_TEST, seed=TRAIN_SEED)
 
         if self.classifier_config.get('dataset_type', 'bench') == 'bench':
@@ -181,7 +185,8 @@ class Run_Classifier:
             results_df, overall = self.models.training_evaluation(
                 Xtr, ytr, Xte, yte, groups=(groups_tr, groups_te),
                 #save_dir=self.classifier_config.get('plot_dir', 'plots'),
-                group_name="scenario"
+                group_name="scenario",
+                training_rounds=int(self.classifier_config.get("training_rounds", 5))
             )
             logger.info("\n=== Overall (held-out) ===")
             logger.info(pd.DataFrame(overall).T)

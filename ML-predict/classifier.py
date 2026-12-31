@@ -604,7 +604,7 @@ class Classifier:
         else:
             y_pred = self.predict(X)
         mae = mean_absolute_error(y, y_pred)
-        r2 = r2_score(y, y_pred)
+        r2 = r2_score(y, y_pred) if len(y) >= 2 else float("nan")
         return mae, r2, y_pred
 
     def training_evaluation(
@@ -641,7 +641,7 @@ class Classifier:
             y_all = np.hstack([ytr, yte])
             groups_all = np.hstack([groups_tr, groups_te])
             
-            cv_results = group_cv_eval(X_all, y_all, groups_all, _all_models('all'))
+            cv_results = group_cv_eval(X_all, y_all, groups_all, _all_models(self.config.get('models', 'all')))
             
             for model_name, scores in cv_results.items():
                 logger.info(f"{model_name}: MAE {scores['MAE_mean']:.4f}±{scores['MAE_std']:.4f} | "
@@ -651,7 +651,7 @@ class Classifier:
         rows = []
         overall_scores: Dict[str, Dict[str, float]] = {}    
 
-        for name, model in _all_models('all').items():
+        for name, model in _all_models(self.config.get('models', 'all')).items():
             logger.info(f"\n=== Training {name} ({training_rounds} rounds) ===")
             
             # Get unique scenarios for rotation
@@ -661,6 +661,8 @@ class Classifier:
             # Track metrics across rounds
             all_mae = []
             all_r2 = []
+            full_test_mae = []
+            full_test_r2 = []
             all_y_true = []
             all_y_pred = []
             tested_scenarios = []  # Track which scenario was tested in each round
@@ -678,6 +680,8 @@ class Classifier:
                 
                 # Get predictions on test set
                 y_pred = model.predict(Xte)
+                full_test_mae.append(mean_absolute_error(yte, y_pred))
+                full_test_r2.append(r2_score(yte, y_pred) if len(yte) >= 2 else float("nan"))
                 
                 # Filter to only the held-out scenario for metrics
                 mask = groups_te == held_out_scenario
@@ -731,18 +735,23 @@ class Classifier:
 
             # store rows (for downstream analysis / plotting)
             agg.insert(0, "model", name)
-            agg["MAE_overall"] = mae_final
-            agg["R2_overall"]  = r2_final
+            full_predictions = model.predict(Xte)
+            agg["MAE_overall"] = mean_absolute_error(yte, full_predictions)
+            agg["R2_overall"] = r2_score(yte, full_predictions) if len(yte) >= 2 else float("nan")
             rows.append(agg)
 
             # summarize across rounds for this model
+            valid_r2 = np.asarray(full_test_r2)[np.isfinite(full_test_r2)]
             overall_scores[name] = {
-                "MAE_mean": float(np.nanmean(all_mae)),
-                "MAE_std":  float(np.nanstd(all_mae)),
-                "R2_mean":  float(np.nanmean(all_r2)),
-                "R2_std":   float(np.nanstd(all_r2)),
+                "MAE_mean": float(np.mean(full_test_mae)),
+                "MAE_std": float(np.std(full_test_mae)),
+                "R2_mean": float(np.mean(valid_r2)) if len(valid_r2) else float("nan"),
+                "R2_std": float(np.std(valid_r2)) if len(valid_r2) else float("nan"),
             }
-            logger.info(f"==> {name}: MAE {np.nanmean(all_mae):.4f}±{np.nanstd(all_mae):.4f} | R2 {np.nanmean(all_r2):.4f}±{np.nanstd(all_r2):.4f}")
+            scores = overall_scores[name]
+            logger.info("==> %s: full-test MAE %.4f±%.4f | R2 %.4f±%.4f",
+                        name, scores["MAE_mean"], scores["MAE_std"],
+                        scores["R2_mean"], scores["R2_std"])
 
             # Generate the new training progress plots with scenario names on X-axis
             plot_training_progress_individual_runs(all_mae, all_r2, model_name=name, scenario_names=tested_scenarios)
@@ -767,8 +776,9 @@ class Classifier:
 
     def evaluate_scenario_randomness(self, dtest, n_repeats=TRAINING_ROUNDS_DEFAULT, group_name="scenario"):
         from sklearn.metrics import mean_absolute_error, r2_score
+        rng = np.random.default_rng(self.config.get('random_seed', 42))
         scenarios = dtest['scenario'].unique()
-        np.random.shuffle(scenarios)
+        rng.shuffle(scenarios)
         validate_scenario = scenarios[-1 if scenarios[-1] != "solo" else 0] 
         scenarios = [s for s in scenarios if s != validate_scenario]
         all_results = []
@@ -778,13 +788,15 @@ class Classifier:
             logger.warning(f"Only {len(scenarios)} scenarios available after removing validation scenario. Skipping randomness evaluation.")
             return pd.DataFrame()
 
-        for name, model in _all_models('all').items():
+        splits = []
+        for _ in range(n_repeats):
+            shuffled = rng.permutation(scenarios).tolist()
+            split = int(TRAINING_RATIO_DEFAULT * len(shuffled))
+            splits.append((shuffled[:split], shuffled[split:]))
+
+        for name, model in _all_models(self.config.get('models', 'all')).items():
             logger.info(f"Starting randomness evaluation for model: {name}")
-            for repeat in range(1, n_repeats + 1):
-                np.random.shuffle(scenarios)
-                split = int(TRAINING_RATIO_DEFAULT * len(scenarios))
-                tr_scenarios = scenarios[:split]
-                te_scenarios = scenarios[split:]
+            for repeat, (tr_scenarios, te_scenarios) in enumerate(splits, 1):
 
                 # Skip if test set is empty
                 if len(te_scenarios) == 0:
@@ -811,7 +823,7 @@ class Classifier:
                     y_pred = model.predict(Xte)
 
                     mae = mean_absolute_error(yte, y_pred)
-                    r2  = r2_score(yte, y_pred)
+                    r2 = r2_score(yte, y_pred) if len(yte) >= 2 else float("nan")
 
                     logger.info(f"[Repeat {repeat}/{n_repeats}] Model: {name} | TEST MAE: {mae:.4f} | R2: {r2:.4f} | Y_Pred={y_pred} | Y_True={yte}")
 
@@ -845,12 +857,12 @@ class Classifier:
             # Final model Validation by use the remainder scenario
             try:
                 logger.debug(f"Validating {name} on held-out scenario: {validate_scenario}")
-                _, _, Xte, yte, meta = dataset_inp2out(
+                X_validation_train, y_validation_train, Xte, yte, meta = dataset_inp2out(
                     dtest, target_col="y_target",
                     train_scenarios=scenarios,
                     test_scenarios=[validate_scenario]
                 )
-
+                model.fit(X_validation_train, y_validation_train)
                 mae, r2, y_pred = self.evaluate(Xte, yte, model=model)
 
                 logger.info(f"*** VALIDATION on held-out scenario '{validate_scenario} w/ Model: {name}' ***")

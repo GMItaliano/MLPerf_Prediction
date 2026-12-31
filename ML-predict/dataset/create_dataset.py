@@ -402,6 +402,12 @@ def dataset_inp2out(
     tr_mask = scen_str.isin(tr_set)
     te_mask = scen_str.isin(te_set)
 
+    # Pooled data can include columns for events absent from this benchmark.
+    # Select usable columns from the training rows only.
+    feature_cols = [col for col in feature_cols if df.loc[tr_mask, col].notna().any()]
+    if not feature_cols:
+        raise ValueError("No numeric features have values in the training split")
+
     Xtr = df.loc[tr_mask, feature_cols].to_numpy()
     ytr = df.loc[tr_mask, target_col].to_numpy()
     Xte = df.loc[te_mask, feature_cols].to_numpy()
