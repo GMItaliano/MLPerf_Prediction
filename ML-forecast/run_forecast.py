@@ -186,7 +186,7 @@ class ForecastPipeline:
             mae = mean_absolute_error(y_te, y_pred)  # MAE is symmetric, so this "works"
             r2  = r2_score(y_te, y_pred)  
 
-            logger.info(f"-- Model: {name}, \t Train metrics: MAE={mae}, R2={r2}")
+            logger.info(f"-- Model: {name}, \t Test metrics: MAE={mae}, R2={r2}")
 
             idx = np.arange(len(y_te))  # sample number 0..N-1
 
@@ -241,7 +241,7 @@ class ForecastPipeline:
 
             if eval['R2'] < 0.99:
                 new_grid = ft._change_param_grid()
-                logger.info("  Adjusted param grid for next round:", new_grid)
+                logger.info("  Adjusted param grid for next round: %s", new_grid)
 
             # adjust param grid based on best params            
             
@@ -254,7 +254,7 @@ class ForecastPipeline:
         # logger.info("  Evaluation completed.")
         # ft.plot_test_timeseries(df_event_test, target_mode="absolute", save_dir='plots', show=False)
 
-        logger.info("Held-out:", search)
+        logger.info("Search result: %s", search)
         return search
 
     def run_pipeline(self):
@@ -279,14 +279,16 @@ class ForecastPipeline:
         df_event = make_df_event(dataset, bench, event)
         #pred_metrics = self.train_forecast(model_type, model_base, param_grid, df_event)
 
+        successful_models = 0
         for name, model in model_testing().items():
             logger.info(f"=== MODEL: {name} ===")
             try:
                 self.validate_forecast(name, model, df_event, training_rounds=5)
-                #self.train_forecast(model_type, model_base, param_grid, df_event, training_rounds=3)
-            except Exception as e:
-                logger.info(f"  Error during training/validation: {e}")
-                continue
+                successful_models += 1
+            except Exception:
+                logger.exception("Model %s failed during training or validation", name)
+        if successful_models == 0:
+            raise RuntimeError("All forecast models failed")
             #! End for loop over each grouped event in the dataset [[[[[[[TEST]]]]]]
         #logger.info("Forecasting completed. - Metrics:", pred_metrics)
 

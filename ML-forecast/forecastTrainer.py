@@ -94,7 +94,8 @@ def _engineer_features(df: pd.DataFrame,
 
     # cc_interf is often constant per scenario; keep the change only if it varies:
     cc_change = g["cc_interf"].transform(lambda s: s.diff()).fillna(0.0)
-    if cc_change.abs().sum() > 0:
+    training_mask = df["scenario"].isin(train_scenarios) if train_scenarios is not None else slice(None)
+    if cc_change.loc[training_mask].abs().sum() > 0:
         df["cc_interf_change"] = cc_change
     # else: omit; it will be removed as constant
 
@@ -115,8 +116,9 @@ def _engineer_features(df: pd.DataFrame,
     df["low25"] = (df["solo_ev_ma7"] < tau25).astype(int)
 
     # --- optional coarse non-linearity flags (global) ---
-    q75_solo = float(df["solo_ev"].quantile(0.75))
-    q75_cc   = float(df["cc_interf"].quantile(0.75))
+    training_rows = df if train_scenarios is None else df.loc[df["scenario"].isin(train_scenarios)]
+    q75_solo = float(training_rows["solo_ev"].quantile(0.75))
+    q75_cc = float(training_rows["cc_interf"].quantile(0.75))
     df["solo_ev_high"]   = (df["solo_ev"]   > q75_solo).astype(int)
     df["cc_interf_high"] = (df["cc_interf"] > q75_cc).astype(int)
 
@@ -128,7 +130,9 @@ def _engineer_features(df: pd.DataFrame,
 
 def _training_data(dataset, train_scenarios=None, test_scenarios=None):
     # Apply feature engineering to the full dataset first
-    dataset = _engineer_features(dataset.copy())
+    if set(train_scenarios or []) & set(test_scenarios or []):
+        raise ValueError("Training and test scenarios must be disjoint")
+    dataset = _engineer_features(dataset.copy(), train_scenarios=train_scenarios)
     
     df_event_train = dataset[dataset["scenario"].isin(train_scenarios)].reset_index(drop=True)
     df_event_test  = dataset[dataset["scenario"].isin(test_scenarios)].reset_index(drop=True)
@@ -308,7 +312,6 @@ class ForecastTrainer:
         return new_grid
 
     def data2train(self, dataset, train_scenarios, test_scenarios):
-        x, y, g = _prepare_data(dataset)
         df_event_test, X_tr, y_tr, groups_tr, (X_te, y_te, groups_te) = _training_data(dataset, train_scenarios, test_scenarios)
         return df_event_test, X_tr, y_tr, groups_tr, (X_te, y_te, groups_te)
 
