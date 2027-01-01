@@ -1,4 +1,5 @@
 proj_venv/
+.venv/
 __pycache__/
 plots/
 plots-old/

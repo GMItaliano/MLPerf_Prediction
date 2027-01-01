@@ -1,13 +1,9 @@
 # ML Performance Prediction Framework
 # Python 3.12+ required
 
-# Core ML & Data Science
+# Direct runtime dependencies (minimum versions)
 numpy>=2.3.0
 pandas>=2.3.0
 scikit-learn>=1.7.0
-scipy>=1.16.0
-joblib>=1.5.0
-
-# Visualization & Configuration
 matplotlib>=3.10.0
 PyYAML>=6.0.0
