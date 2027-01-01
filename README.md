@@ -1,6 +1,6 @@
 # ML performance prediction
 
-This repository contains research prototypes for estimating slowdown from scenario-level PMU traces and exploring event time-series prediction. The results depend on the available workloads, interference scenarios and validation splits.
+This repository contains research prototypes developed for an MSc thesis project. They estimate slowdown from scenario-level PMU traces and explore event time-series prediction. The results depend on the available workloads, interference scenarios and validation splits.
 
 ## Quick start
 
